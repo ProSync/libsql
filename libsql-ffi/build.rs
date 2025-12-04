@@ -75,24 +75,47 @@ fn copy_dir_all(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> io::Result<()> 
 /// This ensures that in sandboxed environments, such as Nix, permissions from other sources don't
 /// propagate into OUT_DIR. If not present, when trying to rewrite a file, a `Permission denied`
 /// error will occur.
+///
+/// On Windows, we use pure Rust file operations since the `cp` command is not available.
 fn copy_with_cp(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-    let mut command = Command::new("cp");
-    // --no-preserve is enabled by default on macos
-    // preserve must be explicitly enabled with the -p flag
-    #[cfg(not(target_os = "macos"))]
-    let command = command.arg("--no-preserve=mode,ownership");
-    match command
-        .arg("-R")
-        .arg(from.as_ref().to_str().unwrap())
-        .arg(to.as_ref().to_str().unwrap())
-        .status()
+    // On Windows, use pure Rust file operations since `cp` is not available
+    #[cfg(windows)]
     {
-        Ok(status) if status.success() => Ok(()),
-        _ => match fs::copy(from.as_ref(), to.as_ref()) {
-            Err(err) if err.kind() == io::ErrorKind::InvalidInput => copy_dir_all(from, to),
-            Ok(_) => Ok(()),
-            Err(err) => Err(err),
-        },
+        copy_with_rust(from, to)
+    }
+
+    // On Unix-like systems, try `cp` first for proper permission handling in sandboxed environments
+    #[cfg(not(windows))]
+    {
+        let mut command = Command::new("cp");
+        // --no-preserve is enabled by default on macos
+        // preserve must be explicitly enabled with the -p flag
+        #[cfg(not(target_os = "macos"))]
+        let command = command.arg("--no-preserve=mode,ownership");
+        match command
+            .arg("-R")
+            .arg(from.as_ref().to_str().unwrap())
+            .arg(to.as_ref().to_str().unwrap())
+            .status()
+        {
+            Ok(status) if status.success() => Ok(()),
+            _ => copy_with_rust(from, to),
+        }
+    }
+}
+
+/// Copy files or directories using pure Rust file operations.
+fn copy_with_rust(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+    let from = from.as_ref();
+    if from.is_dir() {
+        copy_dir_all(from, to)
+    } else {
+        // Ensure parent directory exists
+        if let Some(parent) = to.as_ref().parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(from, to)?;
+        Ok(())
     }
 }
 
